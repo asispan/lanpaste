@@ -1,6 +1,8 @@
 import os
 import sqlite3
 import secrets
+import hashlib
+import hmac
 import string
 import re
 import unicodedata
@@ -68,6 +70,10 @@ def init_db():
             )
             """
         )
+        # Migration: per-upload delete token hash (NULL for files uploaded before it existed).
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(files)").fetchall()}
+        if "delete_hash" not in cols:
+            conn.execute("ALTER TABLE files ADD COLUMN delete_hash TEXT")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_files_expires ON files(expires_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_files_created ON files(created_at)")
 
@@ -102,6 +108,17 @@ def purge_expired():
             "DELETE FROM files WHERE expires_at IS NOT NULL AND expires_at < ?",
             (now,),
         )
+
+
+def hash_token(token):
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def tokens_equal(given, expected):
+    """Constant-time comparison that tolerates None / non-ASCII input."""
+    if not given or not expected:
+        return False
+    return hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8"))
 
 
 def sanitize_filename(name):
@@ -298,6 +315,7 @@ def api_files_upload():
             continue
         name = sanitize_filename(upload.filename)
         fid = generate_id(table="files")
+        delete_token = secrets.token_urlsafe(16)
         dest = os.path.join(UPLOAD_DIR, fid)
         upload.save(dest)
         size = os.path.getsize(dest)
@@ -310,10 +328,18 @@ def api_files_upload():
         with get_db() as conn:
             conn.execute(
                 """
-                INSERT INTO files (id, name, size, mime, created_at, expires_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO files (id, name, size, mime, created_at, expires_at, delete_hash)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (fid, name, size, upload.mimetype or None, now.isoformat(), expires_at),
+                (
+                    fid,
+                    name,
+                    size,
+                    upload.mimetype or None,
+                    now.isoformat(),
+                    expires_at,
+                    hash_token(delete_token),
+                ),
             )
         saved.append(
             {
@@ -323,6 +349,8 @@ def api_files_upload():
                 "size_human": human_size(size),
                 "url": url_for("download_file", file_id=fid, _external=False),
                 "expires_at": expires_at,
+                # Shown once; only its hash is stored. Required to delete this file.
+                "delete_token": delete_token,
             }
         )
 
@@ -353,10 +381,27 @@ def download_file(file_id):
 def delete_file(file_id):
     if request.method == "POST" and request.form.get("_method", "").upper() != "DELETE":
         abort(405)
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        data = {}
+    given = (
+        request.headers.get("X-Delete-Token")
+        or data.get("delete_token")
+        or request.form.get("delete_token")
+    )
     with get_db() as conn:
-        row = conn.execute("SELECT id FROM files WHERE id = ?", (file_id,)).fetchone()
+        row = conn.execute(
+            "SELECT id, delete_hash FROM files WHERE id = ?", (file_id,)
+        ).fetchone()
         if not row:
             return jsonify({"error": "not found"}), 404
+        if row["delete_hash"]:
+            if not isinstance(given, str) or not tokens_equal(hash_token(given), row["delete_hash"]):
+                return jsonify({"error": "invalid delete token"}), 403
+        else:
+            # Legacy file uploaded before delete tokens existed: nobody holds a token,
+            # so it cannot be deleted via the API; it expires or is removed on disk.
+            return jsonify({"error": "legacy file has no delete token"}), 403
         conn.execute("DELETE FROM files WHERE id = ?", (file_id,))
     try:
         os.remove(os.path.join(UPLOAD_DIR, file_id))

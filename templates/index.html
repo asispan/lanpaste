@@ -94,6 +94,30 @@
   const empty = document.getElementById('file-empty');
   const progress = document.getElementById('upload-progress');
 
+  // Per-file delete tokens are returned once on upload and kept only in this
+  // browser. Without the token the server refuses the delete.
+  const DEL_PREFIX = 'lanpaste:del:';
+  function getDelToken(id) {
+    try { return localStorage.getItem(DEL_PREFIX + id); } catch (e) { return null; }
+  }
+  function setDelToken(id, tok) {
+    try { localStorage.setItem(DEL_PREFIX + id, tok); } catch (e) {}
+  }
+  function dropDelToken(id) {
+    try { localStorage.removeItem(DEL_PREFIX + id); } catch (e) {}
+  }
+  function pruneDelTokens(liveIds) {
+    try {
+      const live = new Set(liveIds);
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(DEL_PREFIX) && !live.has(k.slice(DEL_PREFIX.length))) {
+          localStorage.removeItem(k);
+        }
+      }
+    } catch (e) {}
+  }
+
   pickBtn.addEventListener('click', () => fileInput.click());
   fileInput.addEventListener('change', () => {
     if (fileInput.files.length) uploadFiles(fileInput.files);
@@ -155,6 +179,13 @@
       if (xhr.status >= 200 && xhr.status < 300) {
         li.classList.add('done');
         pct.textContent = 'done';
+        try {
+          const data = JSON.parse(xhr.responseText);
+          for (const f of (data.files || [])) {
+            if (f.id && f.delete_token) setDelToken(f.id, f.delete_token);
+          }
+        } catch (e) {}
+        lastSig = '';
         setTimeout(() => li.remove(), 1500);
         refreshFiles();
       } else {
@@ -183,9 +214,10 @@
       if (!res.ok) return;
       const data = await res.json();
       const files = data.files || [];
-      const sig = files.map(f => f.id).join(',');
+      const sig = files.map(f => f.id + (getDelToken(f.id) ? '+' : '')).join(',');
       if (sig === lastSig) return;
       lastSig = sig;
+      pruneDelTokens(files.map(f => f.id));
 
       list.innerHTML = '';
       if (!files.length) {
@@ -208,11 +240,24 @@
         li.querySelector('.file-name').href = f.url;
         li.querySelector('.file-meta').textContent =
           `${f.size_human} · ${fmtTime(f.created_at)}${expiresPart}`;
-        li.querySelector('.file-del').addEventListener('click', async () => {
-          if (!confirm(`Delete "${f.name}"?`)) return;
-          await fetch(`/api/files/${f.id}`, { method: 'DELETE' });
-          refreshFiles();
-        });
+        const delBtn = li.querySelector('.file-del');
+        const delToken = getDelToken(f.id);
+        if (!delToken) {
+          // Only the uploading browser holds the delete token.
+          delBtn.remove();
+        } else {
+          delBtn.addEventListener('click', async () => {
+            if (!confirm(`Delete "${f.name}"?`)) return;
+            const res = await fetch(`/api/files/${encodeURIComponent(f.id)}`, {
+              method: 'DELETE',
+              headers: { 'X-Delete-Token': delToken },
+            });
+            if (res.ok || res.status === 404) dropDelToken(f.id);
+            else alert('Delete failed');
+            lastSig = '';
+            refreshFiles();
+          });
+        }
         list.appendChild(li);
       }
     } catch (e) { /* ignore transient network errors */ }

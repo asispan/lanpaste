@@ -61,7 +61,7 @@ Open the URL (e.g. `http://<your-mac-ip>:8080`) on any device on the LAN. The ho
 - **Drop files** anywhere in the dropzone — they upload immediately with per-file progress, and appear on every other device's list within ~2 seconds.
 - **Create pastes** in the form below: optional title, language for syntax highlighting, expiry preset, and burn-after-read.
 - **Download** any shared file in one click — the original filename is preserved.
-- **Delete** a file with the `×` button.
+- **Delete** a file with the `×` button. Only the browser that uploaded a file can delete it: each upload returns a one-time *delete token* that the page keeps in `localStorage`, and the `×` button is hidden on other devices.
 
 ### From the command line
 
@@ -74,11 +74,13 @@ export LANPASTE=http://192.168.1.20:8080   # your Mac's LAN address
 **Share files**
 
 ```bash
-curl -F "file=@photo.jpg" -F "expiry=1d" "$LANPASTE/api/files"   # upload
+curl -F "file=@photo.jpg" -F "expiry=1d" "$LANPASTE/api/files"   # upload (response includes delete_token)
 curl "$LANPASTE/api/files"                                       # list (JSON)
 curl -OJ "$LANPASTE/f/<id>"                                      # download (keeps filename)
-curl -X DELETE "$LANPASTE/api/files/<id>"                        # delete
+curl -X DELETE -H "X-Delete-Token: <delete_token>" "$LANPASTE/api/files/<id>"   # delete
 ```
+
+The upload response is the only time a file's `delete_token` is shown (the server stores just its SHA-256 hash), so keep it if you want to delete the file before it expires. Files uploaded by older versions have no delete token and can't be deleted via the API; they still expire normally.
 
 **Share pastes**
 
@@ -157,7 +159,7 @@ curl -fsSL https://raw.githubusercontent.com/asispan/lanpaste/main/uninstall.sh 
 | `POST` | `/api/files` | Upload file(s) (`multipart/form-data`, field `file`) |
 | `GET` | `/api/files` | List shared files (JSON) |
 | `GET` | `/f/<id>` | Download a shared file |
-| `DELETE` | `/api/files/<id>` | Delete a shared file |
+| `DELETE` | `/api/files/<id>` | Delete a shared file (needs `X-Delete-Token` header or `delete_token` field) |
 
 ## Security
 
