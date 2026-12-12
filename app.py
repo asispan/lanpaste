@@ -9,6 +9,7 @@ import re
 import unicodedata
 from datetime import datetime, timedelta
 from contextlib import contextmanager
+from urllib.parse import urlparse
 from flask import Flask, request, render_template, redirect, url_for, abort, jsonify, Response, send_file
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -178,6 +179,27 @@ def host_allowed(host):
 def check_host():
     if not host_allowed(bare_host(request.host)):
         return deny(400, "Host not allowed. Add it to LANPASTE_ALLOWED_HOSTS.")
+    return None
+
+
+UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+@app.before_request
+def check_same_origin():
+    """Block cross-site writes (CSRF): any website a LAN user visits could
+    otherwise auto-submit forms to this server. Browsers send Origin (or at
+    least Referer) on such requests; clients that send neither (curl, scripts)
+    are not browsers and are allowed."""
+    if request.method not in UNSAFE_METHODS:
+        return None
+    source = request.headers.get("Origin")
+    if source is None:
+        source = request.headers.get("Referer")
+    if source is None:
+        return None
+    if urlparse(source).netloc.lower() != request.host.lower():
+        return deny(403, "Cross-origin request blocked.")
     return None
 
 
