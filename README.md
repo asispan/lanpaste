@@ -145,6 +145,7 @@ curl -fsSL https://raw.githubusercontent.com/asispan/lanpaste/main/uninstall.sh 
 | File size limit | 100 MiB | `MAX_FILE_SIZE` in [`app.py`](app.py) |
 | Expiry presets | `10m` `1h` `1d`* `7d` `30d` `never` | `EXPIRY_OPTIONS` in [`app.py`](app.py) |
 | Access token | unset (open LAN) | `LANPASTE_TOKEN` env var — see [Security](#security) |
+| Extra allowed hostnames | none | `LANPASTE_ALLOWED_HOSTS` env var (comma list, `*.` wildcards) |
 
 <sub>*default. Expired pastes and files are purged lazily on each request.</sub>
 
@@ -170,6 +171,7 @@ LanPaste is built for a **trusted local network**, not the public internet.
 
 - **No authentication by default** — anyone who can reach the URL can read and upload. Deleting a file needs that file's delete token (held by the uploader).
 - **Optional access token** — set `LANPASTE_TOKEN` to require a shared secret for every page and API call (listing, viewing, uploading, deleting). Browsers: open `http://<host>:8080/?token=<value>` once; LanPaste stores it in an `HttpOnly` cookie named `lp` and redirects to the clean URL. CLI: send `-H "X-Token: <value>"`. Unset = open LAN mode (previous behaviour).
+- **Host allowlist (DNS-rebinding defence)** — requests are only served when the `Host` header is `localhost`, a `*.local` name, or a loopback / private (192.168.x, 10.x, 172.16–31.x, IPv6 ULA) / link-local / CGNAT (`100.64.0.0/10`, e.g. Tailscale) IP address. Anything else gets `400`. To use another hostname (e.g. a router DNS name or Tailscale MagicDNS), list it in `LANPASTE_ALLOWED_HOSTS`, comma-separated, `*.` wildcards allowed: `LANPASTE_ALLOWED_HOSTS=paste.lan,*.ts.net`.
 - **Do not port-forward or expose it publicly.** For remote access, use a VPN or SSH tunnel (e.g. Tailscale).
 - **Firewall:** if other devices can't connect, allow incoming connections for `python` under *System Settings → Network → Firewall*. macOS may prompt for this the first time the service starts.
 

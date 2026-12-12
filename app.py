@@ -3,6 +3,7 @@ import sqlite3
 import secrets
 import hashlib
 import hmac
+import ipaddress
 import string
 import re
 import unicodedata
@@ -31,6 +32,17 @@ EXPIRY_OPTIONS = {
 ACCESS_TOKEN = (os.environ.get("LANPASTE_TOKEN") or "").strip() or None
 TOKEN_COOKIE = "lp"
 TOKEN_COOKIE_MAX_AGE = 365 * 24 * 3600
+
+# Host header allowlist (DNS-rebinding defence). Always allowed: localhost,
+# *.local (mDNS), and loopback / private (RFC 1918, ULA) / link-local /
+# CGNAT (100.64.0.0/10, e.g. Tailscale) IP literals. Extra names via
+# LANPASTE_ALLOWED_HOSTS="paste.lan,*.ts.net".
+ALLOWED_HOSTS = {
+    h.strip().lower().rstrip(".")
+    for h in os.environ.get("LANPASTE_ALLOWED_HOSTS", "").split(",")
+    if h.strip()
+}
+CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_FILE_SIZE + 16 * 1024
@@ -132,6 +144,41 @@ def deny(code, message):
     if request.path.startswith("/api/"):
         return jsonify({"error": message}), code
     return render_template("error.html", code=code, message=message), code
+
+
+def bare_host(host):
+    """Strip port / IPv6 brackets / trailing dot from a Host header value."""
+    host = (host or "").strip().lower()
+    if host.startswith("["):
+        end = host.find("]")
+        return host[1:end] if end != -1 else ""
+    if host.count(":") == 1:
+        host = host.split(":", 1)[0]
+    return host.rstrip(".")
+
+
+def host_allowed(host):
+    if not host:
+        return False
+    if host == "localhost" or host.endswith(".local"):
+        return True
+    for entry in ALLOWED_HOSTS:
+        if host == entry or (entry.startswith("*.") and host.endswith(entry[1:])):
+            return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback or ip.is_private or ip.is_link_local or ip in CGNAT_NET
+
+
+@app.before_request
+def check_host():
+    if not host_allowed(bare_host(request.host)):
+        return deny(400, "Host not allowed. Add it to LANPASTE_ALLOWED_HOSTS.")
+    return None
 
 
 @app.before_request
