@@ -146,6 +146,8 @@ curl -fsSL https://raw.githubusercontent.com/asispan/lanpaste/main/uninstall.sh 
 | Expiry presets | `10m` `1h` `1d`* `7d` `30d` `never` | `EXPIRY_OPTIONS` in [`app.py`](app.py) |
 | Access token | unset (open LAN) | `LANPASTE_TOKEN` env var — see [Security](#security) |
 | Extra allowed hostnames | none | `LANPASTE_ALLOWED_HOSTS` env var (comma list, `*.` wildcards) |
+| Total storage cap (files + pastes) | 2 GiB | `LANPASTE_MAX_TOTAL_BYTES` env var (bytes); over the cap uploads/pastes get `507 storage full` |
+| Files per upload request | 20 | `LANPASTE_MAX_FILES_PER_REQUEST` env var |
 
 <sub>*default. Expired pastes and files are purged lazily on each request.</sub>
 

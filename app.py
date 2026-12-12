@@ -18,6 +18,24 @@ UPLOAD_DIR = os.path.join(APP_DIR, "uploads")
 MAX_PASTE_SIZE = 1 * 1024 * 1024  # 1 MiB per paste
 MAX_FILE_SIZE = 100 * 1024 * 1024  # 100 MiB per file
 
+
+def _env_int(name, default):
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        raise SystemExit(f"{name} must be an integer, got {raw!r}")
+    if value <= 0:
+        raise SystemExit(f"{name} must be > 0")
+    return value
+
+
+# Total storage cap for uploaded files + paste content (disk-fill protection).
+MAX_TOTAL_BYTES = _env_int("LANPASTE_MAX_TOTAL_BYTES", 2 * 1024 ** 3)  # 2 GiB
+MAX_FILES_PER_REQUEST = _env_int("LANPASTE_MAX_FILES_PER_REQUEST", 20)
+
 EXPIRY_OPTIONS = {
     "10m": timedelta(minutes=10),
     "1h": timedelta(hours=1),
@@ -128,6 +146,15 @@ def purge_expired():
             "DELETE FROM files WHERE expires_at IS NOT NULL AND expires_at < ?",
             (now,),
         )
+
+
+def used_bytes():
+    with get_db() as conn:
+        files = conn.execute("SELECT COALESCE(SUM(size), 0) FROM files").fetchone()[0]
+        pastes = conn.execute(
+            "SELECT COALESCE(SUM(LENGTH(CAST(content AS BLOB))), 0) FROM pastes"
+        ).fetchone()[0]
+    return int(files) + int(pastes)
 
 
 def hash_token(token):
@@ -272,6 +299,9 @@ def new_paste():
         return redirect(url_for("index"))
     if len(content.encode("utf-8")) > MAX_PASTE_SIZE:
         abort(413)
+    purge_expired()
+    if used_bytes() + len(content.encode("utf-8")) > MAX_TOTAL_BYTES:
+        return deny(507, "Storage full.")
 
     title = (request.form.get("title") or "").strip()[:200] or None
     language = (request.form.get("language") or "plaintext").strip()[:40]
@@ -348,6 +378,9 @@ def api_paste():
         return jsonify({"error": "content required"}), 400
     if len(content.encode("utf-8")) > MAX_PASTE_SIZE:
         return jsonify({"error": "too large"}), 413
+    purge_expired()
+    if used_bytes() + len(content.encode("utf-8")) > MAX_TOTAL_BYTES:
+        return jsonify({"error": "storage full"}), 507
 
     title = (data.get("title") or "").strip()[:200] or None
     language = (data.get("language") or "plaintext").strip()[:40]
@@ -412,9 +445,17 @@ def api_files_upload():
     expiry_key = request.form.get("expiry", "1d")
     delta = EXPIRY_OPTIONS.get(expiry_key, timedelta(days=1))
 
-    uploads = request.files.getlist("file")
+    uploads = [u for u in request.files.getlist("file") if u and u.filename]
     if not uploads:
         return jsonify({"error": "no file"}), 400
+    if len(uploads) > MAX_FILES_PER_REQUEST:
+        return jsonify({"error": f"too many files (max {MAX_FILES_PER_REQUEST} per request)"}), 400
+
+    purge_expired()
+    # Werkzeug has already spooled the request body to a temp file by now (bounded
+    # by MAX_CONTENT_LENGTH); refuse before it is copied into UPLOAD_DIR.
+    if used_bytes() + (request.content_length or 0) > MAX_TOTAL_BYTES:
+        return jsonify({"error": "storage full"}), 507
 
     saved = []
     for upload in uploads:
@@ -428,7 +469,12 @@ def api_files_upload():
         size = os.path.getsize(dest)
         if size > MAX_FILE_SIZE:
             os.remove(dest)
-            return jsonify({"error": "too large", "name": name}), 413
+            return jsonify({"error": "too large", "name": name, "files": saved}), 413
+        # Re-check with the real size (covers chunked uploads without
+        # Content-Length and concurrent uploads).
+        if used_bytes() + size > MAX_TOTAL_BYTES:
+            os.remove(dest)
+            return jsonify({"error": "storage full", "name": name, "files": saved}), 507
 
         now = datetime.utcnow()
         expires_at = (now + delta).isoformat() if delta else None
