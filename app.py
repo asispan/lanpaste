@@ -522,12 +522,16 @@ def download_file(file_id):
     path = os.path.join(UPLOAD_DIR, row["id"])
     if not os.path.exists(path):
         abort(404)
-    return send_file(
+    # Never echo the client-supplied MIME type back (stored for info only):
+    # always a non-renderable type, forced download, no sniffing.
+    resp = send_file(
         path,
-        mimetype=row["mime"] or "application/octet-stream",
+        mimetype="application/octet-stream",
         as_attachment=True,
         download_name=row["name"],
     )
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
 
 
 @app.route("/api/files/<file_id>", methods=["DELETE", "POST"])
@@ -563,6 +567,12 @@ def delete_file(file_id):
     except FileNotFoundError:
         pass
     return jsonify({"ok": True})
+
+
+@app.after_request
+def security_headers(resp):
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    return resp
 
 
 @app.errorhandler(404)
