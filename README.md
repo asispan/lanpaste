@@ -80,7 +80,7 @@ curl -OJ "$LANPASTE/f/<id>"                                      # download (kee
 curl -X DELETE -H "X-Delete-Token: <delete_token>" "$LANPASTE/api/files/<id>"   # delete
 ```
 
-The upload response is the only time a file's `delete_token` is shown (the server stores just its SHA-256 hash), so keep it if you want to delete the file before it expires. Files uploaded by older versions have no delete token and can't be deleted via the API; they still expire normally.
+The upload response is the only time a file's `delete_token` is shown (the server stores just its SHA-256 hash), so keep it if you want to delete the file before it expires. Files uploaded by older versions have no delete token and can't be deleted via the API unless `LANPASTE_TOKEN` is set (then anyone holding the access token can delete them); they still expire normally.
 
 **Share pastes**
 
@@ -144,8 +144,11 @@ curl -fsSL https://raw.githubusercontent.com/asispan/lanpaste/main/uninstall.sh 
 | Paste size limit | 1 MiB | `MAX_PASTE_SIZE` in [`app.py`](app.py) |
 | File size limit | 100 MiB | `MAX_FILE_SIZE` in [`app.py`](app.py) |
 | Expiry presets | `10m` `1h` `1d`* `7d` `30d` `never` | `EXPIRY_OPTIONS` in [`app.py`](app.py) |
+| Access token | unset (open LAN) | `LANPASTE_TOKEN` env var — see [Security](#security) |
 
 <sub>*default. Expired pastes and files are purged lazily on each request.</sub>
+
+Env vars are read at startup. For the installed service, add them under `EnvironmentVariables` in `~/Library/LaunchAgents/com.asispan.lanpaste.plist` (next to `PORT`), then restart the service. For a manual run: `LANPASTE_TOKEN=... python app.py`.
 
 ## API reference
 
@@ -165,7 +168,8 @@ curl -fsSL https://raw.githubusercontent.com/asispan/lanpaste/main/uninstall.sh 
 
 LanPaste is built for a **trusted local network**, not the public internet.
 
-- **No authentication** — anyone who can reach the URL can read, upload, and delete.
+- **No authentication by default** — anyone who can reach the URL can read and upload. Deleting a file needs that file's delete token (held by the uploader).
+- **Optional access token** — set `LANPASTE_TOKEN` to require a shared secret for every page and API call (listing, viewing, uploading, deleting). Browsers: open `http://<host>:8080/?token=<value>` once; LanPaste stores it in an `HttpOnly` cookie named `lp` and redirects to the clean URL. CLI: send `-H "X-Token: <value>"`. Unset = open LAN mode (previous behaviour).
 - **Do not port-forward or expose it publicly.** For remote access, use a VPN or SSH tunnel (e.g. Tailscale).
 - **Firewall:** if other devices can't connect, allow incoming connections for `python` under *System Settings → Network → Firewall*. macOS may prompt for this the first time the service starts.
 

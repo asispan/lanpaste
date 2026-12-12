@@ -25,6 +25,13 @@ EXPIRY_OPTIONS = {
     "never": None,
 }
 
+# Optional shared access token. Unset = open to everyone on the LAN (the
+# original design). Set = every page and API call needs it, via the
+# `X-Token` header or the `lp` cookie (visit /?token=<value> once to set it).
+ACCESS_TOKEN = (os.environ.get("LANPASTE_TOKEN") or "").strip() or None
+TOKEN_COOKIE = "lp"
+TOKEN_COOKIE_MAX_AGE = 365 * 24 * 3600
+
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_FILE_SIZE + 16 * 1024
 
@@ -119,6 +126,37 @@ def tokens_equal(given, expected):
     if not given or not expected:
         return False
     return hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8"))
+
+
+def deny(code, message):
+    if request.path.startswith("/api/"):
+        return jsonify({"error": message}), code
+    return render_template("error.html", code=code, message=message), code
+
+
+@app.before_request
+def access_gate():
+    if not ACCESS_TOKEN or request.endpoint == "static":
+        return None
+    query_token = request.args.get("token")
+    if query_token is not None and request.method == "GET":
+        if not tokens_equal(query_token, ACCESS_TOKEN):
+            return deny(401, "Invalid access token.")
+        # Store it in a cookie and drop it from the URL / browser history.
+        resp = redirect("/" + request.path.lstrip("/"))
+        resp.set_cookie(
+            TOKEN_COOKIE,
+            ACCESS_TOKEN,
+            max_age=TOKEN_COOKIE_MAX_AGE,
+            httponly=True,
+            samesite="Lax",
+            secure=request.is_secure,
+        )
+        return resp
+    given = request.headers.get("X-Token") or request.cookies.get(TOKEN_COOKIE)
+    if not tokens_equal(given, ACCESS_TOKEN):
+        return deny(401, "Access token required. Open /?token=<LANPASTE_TOKEN> once.")
+    return None
 
 
 def sanitize_filename(name):
@@ -398,9 +436,11 @@ def delete_file(file_id):
         if row["delete_hash"]:
             if not isinstance(given, str) or not tokens_equal(hash_token(given), row["delete_hash"]):
                 return jsonify({"error": "invalid delete token"}), 403
-        else:
-            # Legacy file uploaded before delete tokens existed: nobody holds a token,
-            # so it cannot be deleted via the API; it expires or is removed on disk.
+        elif not ACCESS_TOKEN:
+            # Legacy file uploaded before delete tokens existed: nobody holds a token.
+            # Deletable only when the instance is protected by LANPASTE_TOKEN (the
+            # request has then already passed access_gate); otherwise it expires
+            # normally or the operator removes it on disk.
             return jsonify({"error": "legacy file has no delete token"}), 403
         conn.execute("DELETE FROM files WHERE id = ?", (file_id,))
     try:
